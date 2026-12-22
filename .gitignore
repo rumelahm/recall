@@ -1,0 +1,19 @@
+# personal study data and settings
+quiz_data.json*
+settings.json
+config.json
+*_progress.json
+material_uploads/
+.env*
+
+# course files (slides, exams) stay local
+*_slides/
+mock_exams/
+
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+.claude/
+.DS_Store
