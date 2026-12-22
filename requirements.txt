@@ -1,0 +1,5 @@
+flask
+pywebview
+sympy
+python-docx
+python-pptx
