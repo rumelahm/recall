@@ -45,7 +45,7 @@ class FakeClaude:
             reply = {"problems": [{"title": "broken"}]}
         else:
             self.count += 1
-            reply = {"problems": self.problems or [problem(f"P{self.count}-{i}") for i in range(3)]}
+            reply = {"problems": self.problems or [problem(f"P{self.count * 10 + i}") for i in range(3)]}
         return backend._Response(json.dumps(reply), "end_turn")
 
 
@@ -143,7 +143,8 @@ def test_progress_never_goes_backwards():
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "DATA_PATH", str(tmp_path / "quiz_data.json"))
     monkeypatch.setattr(backend, "get_api_key", lambda: "claude")
-    monkeypatch.setattr(backend, "_make_client", lambda *_: FakeClaude())
+    fake = FakeClaude()
+    monkeypatch.setattr(backend, "_make_client", lambda *_: fake)
     return app_module.app.test_client()
 
 
@@ -234,3 +235,29 @@ def test_sign_in_button_starts_claudes_own_sign_in(monkeypatch):
     assert started == [["claude", "auth", "login"]]
     monkeypatch.setattr(backend, "find_claude_executable", lambda: None)
     assert not app_module.app.test_client().post("/api/claude-login").json["ok"]
+
+
+def _scores(prompt, answers=("84.13",), **last):
+    return {"title": "Percentile", "prompt": prompt, "solution": ["Look it up."],
+            "steps": [number(ask="z-score?", answers=["1"], calc="(78-70)/8", unit=""),
+                      number(ask="Percent below?", answers=list(answers), calc="", unit="%", **last)]}
+
+
+def test_same_numbers_in_a_new_sentence_is_a_repeat():
+    first = "A student scored 78 on a test with a mean of 70 and a standard deviation of 8. What percent scored below?"
+    again = "On a standardized test the mean is 70, the standard deviation is 8 and Ana got 78. What percent scored lower?"
+    client = _Scripted({"problems": [_scores(first), _scores(again), _scores(again.replace("lower", "higher"), ["15.87"])]})
+    kept = labs.write_problems("z", {"name": "z"}, "", client, count=3)
+    assert [p["steps"][-1]["answers"][0] for p in kept] == ["84.13", "15.87"]
+    assert labs.write_problems("z", {"name": "z"}, "", _Scripted({"problems": [_scores(again)]}), count=1, existing=kept) == []
+
+
+def test_unfair_or_empty_steps_are_caught():
+    two_right = choice(options=["Row 1.0", "Row 1.0 (left tail)", "Row 1.5"], answer="Row 1.0 (left tail)")
+    assert labs.clean_step(two_right) is None
+    assert labs.clean_step(choice(options=["Row 1 (left)", "Row 1 (right)"], answer="Row 1 (left)"))
+    assert labs.clean_step(number(ask="Height, to the nearest whole number?", answers=["164.5"], calc="175-10.5")) is None
+    assert labs.clean_step(number(ask="Height, to the nearest whole number?", answers=["165"], calc="", unit="cm"))
+    echo = number(ask="Round to two places.", answers=["80.32"], calc="", unit="")
+    kept = labs.clean_problem(problem(steps=[number(answers=["80.32"], calc="72+1.04*8", unit=""), echo]))
+    assert len(kept["steps"]) == 1
