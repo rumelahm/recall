@@ -42,7 +42,7 @@ pip install -r requirements.txt
 python desktop.py
 ```
 
-AI features use the Claude app or Claude Code signed in on your computer, so there is no API key. If it isn't found, set `RECALL_CLAUDE_PATH` to your `claude` executable. Importing and studying work without it.
+AI features use your own Claude account through the Claude app or Claude Code, so there is no API key. The first time, open Settings and click **Sign in to Claude**. This is separate from being signed in to the Claude app. If it isn't found, set `RECALL_CLAUDE_PATH` to your `claude` executable. Importing and studying work without it.
 
 Optional: LibreOffice, for old `.ppt` files.
 

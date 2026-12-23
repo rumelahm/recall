@@ -46,6 +46,12 @@ def check_claude():
     return jsonify({"valid": ok, "message": message})
 
 
+@app.route("/api/claude-login", methods=["POST"])
+def claude_login():
+    ok, message = backend.start_claude_login()
+    return jsonify({"ok": ok, "message": message})
+
+
 @app.route("/api/settings")
 def get_ui_settings():
     return jsonify(backend.load_ui_settings())

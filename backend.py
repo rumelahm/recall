@@ -40,6 +40,12 @@ CLAUDE_SYSTEM_PROMPT = (
 )
 
 
+NOT_SIGNED_IN = (
+    "Claude isn't signed in yet. In Settings, click Sign in to Claude. "
+    "It's separate from the Claude app's own sign-in, and you only do it once."
+)
+
+
 def find_claude_executable():
     """Locate claude.exe. Checked in order: RECALL_CLAUDE_PATH env var, a
     `claude` on PATH, the standalone installer's location, then the copy the
@@ -132,7 +138,7 @@ class _Messages:
             msg = str(result.get("result") or result.get("subtype") or "unknown error")
             low = msg.lower()
             if "login" in low or "log in" in low or "auth" in low or result.get("api_error_status") in (401, 403):
-                raise RuntimeError("Claude isn't signed in. Open the Claude app and sign in, then try again.")
+                raise RuntimeError(NOT_SIGNED_IN)
             if "limit" in low or result.get("api_error_status") == 429:
                 raise RuntimeError(f"You've hit your Claude usage limit for now: {msg}")
             raise RuntimeError(f"Claude returned an error: {msg}")
@@ -382,6 +388,21 @@ def save_ui_settings(raw):
     with open(SETTINGS_PATH, "w") as f:
         json.dump(cleaned, f)
     return cleaned
+
+
+def start_claude_login():
+    """Open Claude's own sign-in in a separate window. It opens the browser, and
+    recall. never sees the password or code. Returns (ok, message)."""
+    exe = find_claude_executable()
+    if not exe:
+        return False, "Couldn't find Claude on this computer. Install the Claude app first."
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    try:
+        # a window of its own on Windows, because sign-in may ask for a code to be pasted
+        subprocess.Popen([exe, "auth", "login"], env=env, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    except OSError as e:
+        return False, f"Couldn't start Claude ({e})."
+    return True, "Finish signing in using your browser, then click Test connection."
 
 
 def check_claude_connection():

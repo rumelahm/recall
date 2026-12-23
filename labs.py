@@ -25,6 +25,7 @@ import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from decimal import Decimal
 
 import backend
 
@@ -49,9 +50,11 @@ _WRITING_RULES = """RULES
    - "choice": a decision, such as which method fits. 3 or 4 options of similar length. Wrong options are real mistakes people make. "answer" repeats the right option word for word.
    - "input": something short to type. "answers" lists every form you would accept.
 5. If an input answer is a number worked out by arithmetic, add "calc": the full calculation using only digits, + - * / ^ ( ), n! and C(n,r) or P(n,r). It is evaluated to check your answer. Leave "calc" out for words, symbols, code, other bases, always rounding up or down, and anything else it can't express.
-6. Put a unit in "unit", not in the answer. If the answer needs rounding, say how in "ask".
-7. "hint" nudges without giving the answer away. "why" explains the step in one or two plain sentences.
-8. Plain text only, no LaTeX. Put code or data the student must read in "code"."""
+6. Every step must add something new. Never end with a step that repeats the answer to the step before it.
+7. Put a unit in "unit", not in the answer. If the answer needs rounding, say how in "ask".
+8. "hint" nudges without giving the answer away. "why" explains the step in one or two plain sentences.
+9. Hints, explanations and any reason given inside an option must be true as written. If the right option includes a reason, reread that reason on its own and check it.
+10. Plain text only, no LaTeX. Put code or data the student must read in "code"."""
 
 _PROBLEM_SHAPE = """{"title": "short name", "prompt": "the full problem", "code": "",
  "steps": [
@@ -84,7 +87,7 @@ Reply with JSON only:
 def _problems_prompt(request, topic, source, count, existing=()):
     avoid = ""
     if existing:
-        avoid = "\n\nThe student already has these, so write clearly different ones:\n" + "\n".join(f"- {t}" for t in existing)
+        avoid = "\n\nThe student already has the problems below. Don't reuse a title or just change the numbers: use a new situation, ask for something else, or combine ideas.\n" + "\n".join(f"- {t}" for t in existing)
     return f"""Write {count} practice problems for one topic of a study lab.
 
 WHAT THE STUDENT ASKED FOR:
@@ -335,6 +338,12 @@ def problem_view(topic, problem):
 
 # ---------------- grading ----------------
 
+def _percent_as_decimal(text):
+    """"93.32%" -> "0.9332", or None if it isn't a percent."""
+    found = re.fullmatch(r"([-+]?(?:\d+\.?\d*|\.\d+))\s*%", text)
+    return format(Decimal(found.group(1)) / 100, "f") if found else None
+
+
 def check_step(step, given):
     if step["type"] == "choice":
         return isinstance(given, int) and not isinstance(given, bool) and given == step["answer"]
@@ -343,9 +352,10 @@ def check_step(step, given):
         return False
     if any(backend.check_fill_in_blank([given], [{"answers": [a]}])[0] for a in step["answers"]):
         return True
-    if step["calc"]:
-        return _is_rounding(given, backend._eval_count_expr(step["calc"]), 2)
-    return False
+    if step["calc"] and _is_rounding(given, backend._eval_count_expr(step["calc"]), 2):
+        return True
+    as_decimal = _percent_as_decimal(given)
+    return bool(as_decimal) and "%" not in step["unit"] + "".join(step["answers"]) and check_step(step, as_decimal)
 
 
 def answer_text(step):
