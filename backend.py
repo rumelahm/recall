@@ -4689,6 +4689,8 @@ def _call_json(client, prompt, max_tokens=6000):
             return parse_claude_json(raw)
         except Exception as e:  # malformed once is usually a fluke: retry once
             last = e
+    if isinstance(last, (RuntimeError, TimeoutError)):
+        raise last  # not signed in, usage limit, timeout: already worded for the student
     raise ValueError(f"The response wasn't in the expected format ({last}).")
 
 

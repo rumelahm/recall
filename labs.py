@@ -206,7 +206,7 @@ def write_problems(request, topic, source, client, count=PROBLEMS_PER_TOPIC, exi
         drafts = reply.get("problems") if isinstance(reply, dict) else None
         for draft in drafts if isinstance(drafts, list) else []:
             problem = clean_problem(draft)
-            repeat = problem and any(_same(problem["prompt"], k["prompt"]) for k in kept)
+            repeat = problem and any(_same(problem["prompt"], k["prompt"]) and problem["code"] == k["code"] for k in kept)
             if problem and not repeat and len(kept) < count:
                 kept.append(problem)
                 titles.append(problem["title"])
@@ -234,17 +234,23 @@ def _build_topics(request, source, client):
     if not topics:
         raise LabError("Claude couldn't turn that into a lab. Try describing it differently.")
 
+    failures = []
+
     def fill(topic):
         try:
             return write_problems(request, topic, source, client)
-        except ValueError:
-            return []  # one topic failing shouldn't lose the others
+        except Exception as e:  # one topic failing shouldn't lose the others
+            failures.append(e)
+            return []
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         for topic, problems in zip(topics, pool.map(fill, topics)):
             topic["problems"] = problems
     topics = [t for t in topics if t["problems"]]
     if not topics:
+        for e in failures:
+            if isinstance(e, (RuntimeError, TimeoutError)):
+                raise e  # Claude couldn't answer at all, which isn't a problem with the problems
         raise LabError("None of the problems passed the answer check. Try again, or be more specific.")
     return _text(plan.get("title"), 120), topics
 
