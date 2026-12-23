@@ -215,3 +215,22 @@ def test_sign_in_problem_reaches_the_student_unchanged():
         with pytest.raises(RuntimeError) as caught:
             labs.build_lab("loops", client)
         assert str(caught.value) == message
+
+
+def test_a_percent_counts_as_the_same_decimal():
+    step = labs.clean_step(number(ask="What is P(Z < 1.50)?", answers=["0.9332", ".9332"], calc="", unit=""))
+    assert all(labs.check_step(step, given) for given in ("0.9332", ".9332", "93.32%", "93.32 %"))
+    assert not any(labs.check_step(step, given) for given in ("93.32", "9.332%", "0.0668", "%"))
+    in_percent = labs.clean_step(number(ask="What percent?", answers=["12"], calc="150/1250*100", unit="%"))
+    assert labs.check_step(in_percent, "12%") and not labs.check_step(in_percent, "0.12")
+    assert not labs.check_step(in_percent, "1200%")
+
+
+def test_sign_in_button_starts_claudes_own_sign_in(monkeypatch):
+    started = []
+    monkeypatch.setattr(backend, "find_claude_executable", lambda: "claude")
+    monkeypatch.setattr(backend.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    assert app_module.app.test_client().post("/api/claude-login").json["ok"]
+    assert started == [["claude", "auth", "login"]]
+    monkeypatch.setattr(backend, "find_claude_executable", lambda: None)
+    assert not app_module.app.test_client().post("/api/claude-login").json["ok"]
