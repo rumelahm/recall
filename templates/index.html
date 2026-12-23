@@ -1039,7 +1039,7 @@ const ACCENT_SWATCHES = [
   ['Iris', '#A596F5'], ['Sky', '#5FB8F0'], ['Teal', '#4CC3B5'], ['Mint', '#7FD6A4'],
   ['Gold', '#E5B94E'], ['Coral', '#F28B73'], ['Rose', '#EE7FA5'], ['Bone', '#D8D2C4'],
 ];
-const DEFAULT_UI = { theme: 'matte', accent: null, corners: 'default', model: 'claude-haiku-5-5' };
+const DEFAULT_UI = { theme: 'matte', accent: null, corners: 'default', model: 'claude-haiku-5-5', provider: 'claude', local_model: null };
 let uiSettings = { ...DEFAULT_UI };
 
 function hexToRgb(hex) {
@@ -1614,7 +1614,7 @@ async function checkClaudeConnection() {
   const checkingBanner = document.createElement('div');
   checkingBanner.className = 'key-status-banner';
   checkingBanner.id = 'keyStatusBanner';
-  checkingBanner.innerHTML = `<span class="spinner"></span><span class="key-status-banner-text">Checking Claude…</span>`;
+  checkingBanner.innerHTML = `<span class="spinner"></span><span class="key-status-banner-text">Checking ${uiSettings.provider === 'ollama' ? 'the local model' : 'Claude'}…</span>`;
   document.body.appendChild(checkingBanner);
 
   const result = await api('/api/check-claude', { method: 'POST' });
@@ -1624,12 +1624,28 @@ async function checkClaudeConnection() {
   banner.className = 'key-status-banner' + (result.valid ? ' valid' : '');
   banner.id = 'keyStatusBanner';
   banner.innerHTML = `
-    <span class="key-status-banner-text">${result.valid ? 'Claude is connected and answering.' : escapeHtml(result.message || 'Claude isn\'t answering right now.')}</span>
+    <span class="key-status-banner-text">${result.valid ? (uiSettings.provider === 'ollama' ? 'The local model is answering.' : 'Claude is connected and answering.') : escapeHtml(result.message || 'No answer right now.')}</span>
     <span class="key-status-banner-actions">
       <button class="btn btn-ghost" onclick="dismissKeyStatusBanner()">Dismiss</button>
     </span>
   `;
   document.body.appendChild(banner);
+}
+
+async function loadLocalModels() {
+  const result = await api('/api/local-models');
+  const host = document.getElementById('localModels');
+  if (!host) return;
+  if (!result.models || !result.models.length) {
+    host.textContent = result.message || 'Ollama is running but has no models yet. Add one with "ollama pull" and its name, then click Refresh.';
+    return;
+  }
+  const current = uiSettings.local_model;
+  host.innerHTML = `<select class="review-input" id="localModelSelect" aria-label="Local model">
+    ${result.models.includes(current) ? '' : '<option value="" selected disabled>Pick a model</option>'}
+    ${result.models.map(m => `<option value="${escapeAttr(m)}" ${m === current ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+  </select>`;
+  document.getElementById('localModelSelect').onchange = e => updateUI({ local_model: e.target.value });
 }
 
 async function signInToClaude() {
@@ -2047,6 +2063,25 @@ function renderSettingsPage() {
       </div>
 
       <div class="set-card">
+        <h2>AI</h2>
+        <div class="sub">Claude writes better material and can read PDFs and screenshots. A local model is free and runs on this computer, but it's slower and makes more mistakes.</div>
+        <div class="seg">
+          <button class="${s.provider !== 'ollama' ? 'on' : ''}" onclick="updateUI({ provider: 'claude' })">Claude</button>
+          <button class="${s.provider === 'ollama' ? 'on' : ''}" onclick="updateUI({ provider: 'ollama' })">Local model (experimental)</button>
+        </div>
+      </div>
+
+      ${s.provider === 'ollama' ? `
+      <div class="set-card">
+        <h2>Local model</h2>
+        <div class="sub">These are the models you have in Ollama. Local models can't read PDFs or screenshots here.</div>
+        <div id="localModels" class="sub">Looking for Ollama…</div>
+        <div class="header-btn-group">
+          <button class="btn btn-ghost" onclick="loadLocalModels()">Refresh</button>
+          <button class="btn btn-ghost" onclick="checkClaudeConnection()">Test model</button>
+        </div>
+      </div>` : `
+      <div class="set-card">
         <h2>Claude model</h2>
         <div class="sub">Used for card generation, summaries and screenshots. Haiku is faster and cheaper. Sonnet is slower but more careful with tricky material.</div>
         <div class="seg">
@@ -2062,7 +2097,7 @@ function renderSettingsPage() {
           <button class="btn btn-ghost" onclick="signInToClaude()">Sign in to Claude</button>
           <button class="btn btn-ghost" onclick="checkClaudeConnection()">Test connection</button>
         </div>
-      </div>
+      </div>`}
 
       <div class="set-card">
         <h2>About</h2>
@@ -2071,6 +2106,7 @@ function renderSettingsPage() {
     </div>
   `;
   main.scrollTop = keepScroll;
+  if (s.provider === 'ollama') loadLocalModels();
   const v = document.getElementById('versionLabel');
   const about = document.getElementById('aboutVersion');
   if (v && about) about.textContent = v.textContent;
@@ -2110,7 +2146,7 @@ function renderQuestionText(question) {
 function recallBusy(message) {
   const el = document.createElement('div');
   el.className = 'recall-busy';
-  el.innerHTML = `<div class="recall-busy-card"><div class="recall-busy-spin"></div><div>${escapeHtml(message)}</div><div class="recall-busy-sub">This can take a minute. You can keep this window open.</div></div>`;
+  el.innerHTML = `<div class="recall-busy-card"><div class="recall-busy-spin"></div><div>${escapeHtml(message)}</div><div class="recall-busy-sub recall-busy-step"></div><div class="recall-busy-sub">${uiSettings.provider === 'ollama' ? 'A local model can take several minutes.' : 'This can take a minute.'} You can keep this window open.</div></div>`;
   document.body.appendChild(el);
   return () => el.remove();
 }
@@ -2188,7 +2224,7 @@ async function mountMixedPanel() {
       <span id="mixSummary" class="mix-summary"></span>
       <button class="btn btn-primary" id="mixStartBtn" style="padding: 12px 22px;" onclick="mixStart()" disabled>Start mixed test</button>
     </div>
-    <div class="mix-note">It uses your Claude key to write the questions, so starting takes a minute. Sonnet 5.5 (Settings) writes better ones than Haiku.</div>`}`;
+    <div class="mix-note">AI writes the questions, so starting takes a minute. You can change the model in Settings.</div>`}`;
   const header = layout.querySelector('.page-header');
   if (header) header.after(panel); else layout.prepend(panel);
   mixRefreshChecks();

@@ -18,6 +18,13 @@ function labProblemUrl(path) { return labUrl(`/problems/${lab.prob.id}${path || 
 // Runs a slow request under the busy overlay. Returns the result, or null after showing the error.
 async function labWork(message, run) {
   const done = recallBusy(message);
+  const watch = setInterval(async () => {
+    try {
+      const { text } = await api('/api/lab-progress');
+      const line = document.querySelector('.recall-busy-step');
+      if (line) line.textContent = text;
+    } catch (e) { /* the build itself reports problems */ }
+  }, 2000);
   try {
     const result = await run();
     if (result.error) { showToast(result.error, 'error'); return null; }
@@ -25,7 +32,7 @@ async function labWork(message, run) {
   } catch (e) {
     showToast('Something went wrong. Try again.', 'error');
     return null;
-  } finally { done(); }
+  } finally { clearInterval(watch); done(); }
 }
 
 // ---------------- all labs ----------------
@@ -208,7 +215,7 @@ function renderLabProblem() {
       ${steps}
       ${lab.finished ? labFinishHTML() : ''}
       <details class="review-card lab-details" id="labTutor" ${lab.chat.length ? 'open' : ''}>
-        <summary>Ask Claude about this problem</summary>
+        <summary>Ask about this problem</summary>
         <div id="labChat" aria-live="polite">${lab.chat.map(m => `<div class="lab-msg ${m.role}">${escapeHtml(m.text)}</div>`).join('')}</div>
         <div class="lab-ask-row">
           <input class="review-input" id="labQuestion" aria-label="Your question" maxlength="2000" placeholder="Why does this step work?" onkeydown="if (event.key === 'Enter') askLabTutor()">
