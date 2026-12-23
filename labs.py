@@ -22,6 +22,7 @@ A step is {type: "choice" | "input", ask, hint, why} plus
 import json
 import random
 import re
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -33,7 +34,15 @@ MAX_REQUEST_CHARS = 2000
 MAX_SOURCE_CHARS = 24000
 MAX_TOPICS = 5
 PROBLEMS_PER_TOPIC = 3
+MAX_TOPICS_LOCAL = 3  # a local model writes one problem at a time, so keep the wait reasonable
 MAX_STEPS = 7
+LOCAL_SECONDS = 240  # a local model starts no new problem after this, and the lab uses what it has
+# Small models write the same problem over and over unless each one is pointed somewhere new.
+SETTINGS = ["sports", "cooking", "weather", "animals", "travel", "money", "a factory", "music", "health", "video games",
+            "farming", "space"]
+
+# What the current build is doing, for the waiting screen.
+progress = {"text": ""}
 
 
 class LabError(ValueError):
@@ -50,7 +59,7 @@ _WRITING_RULES = """RULES
    - "choice": a decision, such as which method fits. 3 or 4 options of similar length. Wrong options are real mistakes people make. "answer" repeats the right option word for word.
    - "input": something short to type. "answers" lists every form you would accept.
 5. If an input answer is a number worked out by arithmetic, add "calc": the full calculation using only digits, + - * / ^ ( ), n! and C(n,r) or P(n,r). It is evaluated to check your answer. Leave "calc" out for words, symbols, code, other bases, always rounding up or down, and anything else it can't express.
-6. Every step must add something new. Never end with a step that repeats the answer to the step before it.
+6. Every step must add something new. Never ask for a number the problem already states, and never end with a step that repeats the answer to the step before it.
 7. Put a unit in "unit", not in the answer. If the answer needs rounding, say how in "ask".
 8. "hint" nudges without giving the answer away. "why" explains the step in one or two plain sentences.
 9. Hints, explanations and any reason given inside an option must be true as written. If the right option includes a reason, reread that reason on its own and check it.
@@ -71,7 +80,7 @@ def _source_block(source):
             f"{source[:MAX_SOURCE_CHARS]}\n</source>")
 
 
-def _outline_prompt(request, source):
+def _outline_prompt(request, source, max_topics=MAX_TOPICS):
     return f"""A student wants a practice lab. Plan it.
 
 THEIR REQUEST:
@@ -79,15 +88,28 @@ THEIR REQUEST:
 {request}
 </request>{_source_block(source)}
 
-Split it into 1 to {MAX_TOPICS} topics, easiest first. Use one topic if the request is narrow. If they named topics, use those.
+Split it into 1 to {max_topics} topics, easiest first. Use one topic if the request is narrow. If they named topics, use those.
 Reply with JSON only:
 {{"title": "short lab name", "topics": [{{"name": "short topic name", "idea": "the key idea in two or three plain sentences", "focus": "what the problems should make the student do"}}]}}"""
 
 
-def _problems_prompt(request, topic, source, count, existing=()):
+def _numbers(problem):
+    """The numbers it uses plus its final answer, which together mostly pin down a calculation."""
+    last = problem["steps"][-1]
+    return sorted(re.findall(r"\d+(?:\.\d+)?", problem["prompt"])), last.get("answers") or last["options"][last["answer"]]
+
+
+def _is_repeat(problem, others):
+    """The same question again: same wording, or the same numbers and answer in a new sentence."""
+    numbers = _numbers(problem)
+    return any(problem["code"] == o["code"] and
+               (_same(problem["prompt"], o["prompt"]) or (len(numbers[0]) >= 2 and numbers == _numbers(o))) for o in others)
+
+
+def _problems_prompt(request, topic, source, count, existing=(), setting=""):
     avoid = ""
     if existing:
-        avoid = "\n\nThe student already has the problems below. Don't reuse a title or just change the numbers: use a new situation, ask for something else, or combine ideas.\n" + "\n".join(f"- {t}" for t in existing)
+        avoid = "\n\nThe student already has the problems below. Don't reuse a title or just change the numbers: use a new situation, ask for something else, or combine ideas.\n" + "\n".join(f"- {p['title']}: {p['prompt'][:200]}" for p in existing)
     return f"""Write {count} practice problems for one topic of a study lab.
 
 WHAT THE STUDENT ASKED FOR:
@@ -101,7 +123,7 @@ FOCUS: {topic.get('focus', '')}{avoid}{_source_block(source)}
 
 {_WRITING_RULES}
 
-Go from easier to harder. Reply with JSON only:
+{f"If it is a word problem, set it in: {setting}. Choose fresh numbers." if setting else "Go from easier to harder."} Reply with JSON only:
 {{"problems": [{_PROBLEM_SHAPE}]}}"""
 
 
@@ -135,6 +157,10 @@ def _strip_unit(text, unit):
     return text
 
 
+def _no_aside(text):
+    return re.sub(r"\s*\([^()]*\)\s*$", "", text)
+
+
 def clean_step(raw, rng=random):
     """A safe, complete step, or None if it can't be used."""
     if not isinstance(raw, dict):
@@ -152,6 +178,9 @@ def clean_step(raw, rng=random):
         right = next((o for o in options if _same(o, raw.get("answer"))), None)
         if right is None or len(options) < 2:
             return None
+        # "Row 1.0" next to "Row 1.0 (left tail)": both could be called right
+        if any(o != right and (_same(_no_aside(o), right) or _same(o, _no_aside(right))) for o in options):
+            return None
         rng.shuffle(options)
         return {**step, "options": options, "answer": options.index(right)}
 
@@ -163,6 +192,9 @@ def clean_step(raw, rng=random):
         answers = [a for a in (_strip_unit(x, unit) for x in answers) if a]
         if not answers:
             return None
+        if re.search(r"nearest (whole number|integer)", step["ask"], re.I) and any(
+                v is not None and v.denominator != 1 for v in map(backend._eval_count_expr, answers)):
+            return None  # it asks for rounding its own answer didn't do
         step.update(answers=answers, unit=unit, calc="")
         calc = _text(raw.get("calc"), 80)
         value = backend._eval_count_expr(calc) if calc else None
@@ -185,6 +217,9 @@ def clean_problem(raw, rng=random):
     steps = [clean_step(s, rng) for s in raw_steps]
     if any(s is None for s in steps):
         return None
+    # a last step that only repeats the answer just given adds nothing
+    if len(steps) > 1 and steps[-1]["type"] == steps[-2]["type"] == "input" and steps[-1]["answers"] == steps[-2]["answers"]:
+        steps.pop()
     solution = raw.get("solution")
     if not isinstance(solution, list):
         solution = [solution]
@@ -200,19 +235,28 @@ def clean_problem(raw, rng=random):
 
 # ---------------- building ----------------
 
-def write_problems(request, topic, source, client, count=PROBLEMS_PER_TOPIC, existing=()):
-    """Up to `count` checked problems. Asks once more if some had to be thrown away."""
-    kept, titles = [], list(existing)
-    for _ in range(2):
-        need = count - len(kept)
-        reply = backend._call_json(client, _problems_prompt(request, topic, source, need, titles))
+def write_problems(request, topic, source, client, count=PROBLEMS_PER_TOPIC, existing=(), deadline=None):
+    """Up to `count` checked problems. Asks again if some had to be thrown away.
+    A local model is asked for one at a time, because small models lose track in long replies."""
+    kept, existing = [], list(existing)
+    local = getattr(client, "is_local", False)
+    settings = random.sample(SETTINGS, len(SETTINGS)) if local else [""]
+    for attempt in range(count + 2 if local else 2):
+        if attempt and deadline and time.monotonic() > deadline:
+            break
+        need = 1 if local else count - len(kept)
+        try:
+            reply = backend._call_json(client, _problems_prompt(request, topic, source, need, existing + kept,
+                                                                 settings[attempt % len(settings)]))
+        except ValueError:
+            if not local:
+                raise
+            continue  # one unreadable reply shouldn't cost the others
         drafts = reply.get("problems") if isinstance(reply, dict) else None
         for draft in drafts if isinstance(drafts, list) else []:
             problem = clean_problem(draft)
-            repeat = problem and any(_same(problem["prompt"], k["prompt"]) and problem["code"] == k["code"] for k in kept)
-            if problem and not repeat and len(kept) < count:
+            if problem and len(kept) < count and not _is_repeat(problem, existing + kept):
                 kept.append(problem)
-                titles.append(problem["title"])
         if len(kept) >= count:
             break
     return kept
@@ -226,27 +270,37 @@ def _check_request(request):
 
 
 def _build_topics(request, source, client):
-    plan = backend._call_json(client, _outline_prompt(request, source))
+    max_topics = MAX_TOPICS_LOCAL if getattr(client, "is_local", False) else MAX_TOPICS
+    plan = backend._call_json(client, _outline_prompt(request, source, max_topics))
     if not isinstance(plan, dict) or not isinstance(plan.get("topics"), list):
-        raise LabError("Claude's plan for this lab couldn't be read. Try again.")
+        raise LabError("The plan for this lab couldn't be read. Try again.")
     topics = []
-    for t in plan["topics"][:MAX_TOPICS]:
+    for t in plan["topics"][:max_topics]:
         if isinstance(t, dict) and _text(t.get("name")):
             topics.append({"id": uuid.uuid4().hex[:12], "name": _text(t.get("name"), 120),
                            "idea": _text(t.get("idea"), 1500), "focus": _text(t.get("focus"), 1000)})
     if not topics:
-        raise LabError("Claude couldn't turn that into a lab. Try describing it differently.")
+        raise LabError("That couldn't be turned into a lab. Try describing it differently.")
 
-    failures = []
+    failures, written, start = [], [], time.monotonic()
+    local = getattr(client, "is_local", False)
 
     def fill(topic):
         try:
-            return write_problems(request, topic, source, client)
+            # a local model works through the topics in order, so it can be told what it already wrote
+            number = topics.index(topic) + 1
+            if local:
+                progress["text"] = f"Topic {number} of {len(topics)}, {len(written)} problems so far"
+            # every topic gets its share of the time, so a slow first one can't use it all
+            deadline = start + LOCAL_SECONDS * number / len(topics) if local else None
+            problems = write_problems(request, topic, source, client, existing=written if local else (), deadline=deadline)
+            written.extend(problems)
+            return problems
         except Exception as e:  # one topic failing shouldn't lose the others
             failures.append(e)
             return []
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=1 if local else 4) as pool:
         for topic, problems in zip(topics, pool.map(fill, topics)):
             topic["problems"] = problems
     topics = [t for t in topics if t["problems"]]
@@ -260,7 +314,11 @@ def _build_topics(request, source, client):
 
 def build_lab(request, client, source="", material_title=""):
     request = _check_request(request)
-    title, topics = _build_topics(request, source, client)
+    progress["text"] = "Planning the topics"
+    try:
+        title, topics = _build_topics(request, source, client)
+    finally:
+        progress["text"] = ""
     return {"title": title or request[:60], "request": request, "material_title": material_title,
             "created_at": datetime.now().isoformat(), "topics": topics, "progress": {}}
 

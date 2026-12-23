@@ -28,8 +28,8 @@ def index():
 
 @app.route("/api/claude-status")
 def claude_status():
-    """Free, instant check (no prompt sent): is claude.exe on this computer?"""
-    exe = backend.find_claude_executable()
+    """Free, instant check (no prompt sent): is an AI set up on this computer?"""
+    exe = backend.get_api_key()
     return jsonify({"found": bool(exe), "path": exe})
 
 
@@ -44,6 +44,14 @@ def check_claude():
     Only runs when the person clicks 'Test connection' in Settings."""
     ok, message = backend.check_claude_connection()
     return jsonify({"valid": ok, "message": message})
+
+
+@app.route("/api/local-models")
+def local_models():
+    try:
+        return jsonify({"models": backend.local_model.list_models()})
+    except (RuntimeError, TimeoutError) as e:
+        return jsonify({"models": [], "message": str(e)})
 
 
 @app.route("/api/claude-login", methods=["POST"])
@@ -314,6 +322,11 @@ def create_lab():
     return jsonify({"id": lab_id})
 
 
+@app.route("/api/lab-progress")
+def lab_progress():
+    return jsonify(labs.progress)
+
+
 @app.route("/api/labs/<lab_id>")
 def get_lab(lab_id):
     _, lab, missing = _lab_or_404(lab_id)
@@ -364,11 +377,11 @@ def more_lab_problems(lab_id, topic_id):
         return jsonify({"error": NO_CLAUDE}), 400
     try:
         problems = labs.write_problems(lab["request"], topic, "", backend._make_client(),
-                                       existing=[p["title"] for p in topic["problems"]])
+                                       existing=[p for t in lab["topics"] for p in t["problems"]])
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     if not problems:
-        return jsonify({"error": "None of the new problems passed the answer check. Try again."}), 400
+        return jsonify({"error": "No new problems this time. They repeated ones you have or failed the answer check. Try again."}), 400
     data, lab, missing = _lab_or_404(lab_id)
     if missing:
         return missing

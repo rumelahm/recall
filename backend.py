@@ -12,6 +12,8 @@ import threading
 import sys
 from datetime import datetime
 
+import local_model
+
 # ---------------- Claude (via Claude Code, no API key) ----------------
 # Every AI call in this app runs through the Claude Code command-line engine
 # ("claude.exe"), which uses the Claude account you're signed into instead of
@@ -150,7 +152,14 @@ class _ClaudeCodeClient:
         self.messages = _Messages(exe)
 
 
+def using_local_model():
+    return load_ui_settings()["provider"] == "ollama"
+
+
 def _make_client(api_key=None):
+    settings = load_ui_settings()
+    if settings["provider"] == "ollama":
+        return local_model.LocalClient(settings["local_model"], CLAUDE_SYSTEM_PROMPT)
     exe = api_key if api_key and os.path.isfile(str(api_key)) else find_claude_executable()
     if not exe:
         raise RuntimeError("Couldn't find Claude on this computer. Install the Claude app and sign in.")
@@ -189,7 +198,7 @@ DATA_PATH = os.path.join(BASE_DIR, "quiz_data.json")
 SCREENSHOTS_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "ScreenshotBot")
 
 MASTERED_LEVEL = 3
-APP_VERSION = "5.0"  # bump this with each future update so the sidebar always reflects the current build
+APP_VERSION = "5.1"  # bump this with each future update so the sidebar always reflects the current build
 
 
 def parse_claude_json(raw_text):
@@ -331,7 +340,8 @@ def _repair_unescaped_inner_quotes(raw_text):
 # claude.exe, or None if Claude isn't installed.
 
 def get_api_key():
-    return find_claude_executable()
+    # Only ever checked for "is an AI available?" - _make_client picks which one.
+    return "ollama" if using_local_model() else find_claude_executable()
 
 
 get_claude = get_api_key
@@ -348,7 +358,8 @@ ALLOWED_THEMES = ("matte", "obsidian", "midnight", "paper")
 ALLOWED_CORNERS = ("sharp", "default", "round")
 ALLOWED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
 DEFAULT_MODEL = "claude-haiku-5-5"
-DEFAULT_UI_SETTINGS = {"theme": "matte", "accent": None, "corners": "default", "model": DEFAULT_MODEL}
+DEFAULT_UI_SETTINGS = {"theme": "matte", "accent": None, "corners": "default", "model": DEFAULT_MODEL,
+                       "provider": "claude", "local_model": None}
 
 
 def clean_ui_settings(raw):
@@ -365,6 +376,10 @@ def clean_ui_settings(raw):
         cleaned["corners"] = raw["corners"]
     if raw.get("model") in ALLOWED_MODELS:
         cleaned["model"] = raw["model"]
+    if raw.get("provider") in ("claude", "ollama"):
+        cleaned["provider"] = raw["provider"]
+    if isinstance(raw.get("local_model"), str) and _re.fullmatch(r"[\w.:/-]{1,200}", raw["local_model"]):
+        cleaned["local_model"] = raw["local_model"]
     return cleaned
 
 
@@ -406,14 +421,11 @@ def start_claude_login():
 
 
 def check_claude_connection():
-    """Send one tiny real prompt to confirm Claude is installed, signed in and
+    """Send one tiny real prompt to confirm Claude (or the local model) is
     answering. Only runs when the person clicks "Test connection" in Settings.
     Returns (ok, message)."""
-    exe = find_claude_executable()
-    if not exe:
-        return False, "Couldn't find Claude on this computer. Install the Claude app and sign in."
     try:
-        _make_client(exe).messages.create(model=get_model(), messages=[{"role": "user", "content": "Reply with: ok"}])
+        _make_client().messages.create(model=get_model(), messages=[{"role": "user", "content": "Reply with: ok"}])
         return True, None
     except Exception as e:
         return False, str(e)
@@ -4705,9 +4717,11 @@ def _call_json(client, prompt, max_tokens=6000):
     last = None
     for _ in range(2):
         try:
-            response = client.messages.create(model=get_model(), max_tokens=max_tokens, messages=[{"role": "user", "content": prompt}])
+            response = client.messages.create(model=get_model(), max_tokens=max_tokens, json_only=True, messages=[{"role": "user", "content": prompt}])
             raw = _response_text(response).strip().replace("```json", "").replace("```", "").strip()
             return parse_claude_json(raw)
+        except TimeoutError:
+            raise  # it already waited minutes, so don't start over
         except Exception as e:  # malformed once is usually a fluke: retry once
             last = e
     if isinstance(last, (RuntimeError, TimeoutError)):
