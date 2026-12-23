@@ -1632,6 +1632,11 @@ async function checkClaudeConnection() {
   document.body.appendChild(banner);
 }
 
+async function signInToClaude() {
+  const result = await api('/api/claude-login', { method: 'POST' });
+  showToast(result.message, result.ok ? 'success' : 'error');
+}
+
 function dismissKeyStatusBanner() {
   document.getElementById('keyStatusBanner')?.remove();
 }
@@ -2052,8 +2057,9 @@ function renderSettingsPage() {
 
       <div class="set-card">
         <h2>Claude connection</h2>
-        <div class="sub">recall. uses the Claude account you're signed into in the Claude app. No API key needed.</div>
+        <div class="sub">recall. uses your own Claude account, so there's no API key. You sign in once, separately from the Claude app.</div>
         <div class="header-btn-group">
+          <button class="btn btn-ghost" onclick="signInToClaude()">Sign in to Claude</button>
           <button class="btn btn-ghost" onclick="checkClaudeConnection()">Test connection</button>
         </div>
       </div>
