@@ -183,3 +183,35 @@ def test_missing_claude_is_explained(client, monkeypatch):
     monkeypatch.setattr(backend, "get_api_key", lambda: None)
     reply = client.post("/api/labs", json={"request": "outfits"})
     assert reply.status_code == 400 and "Claude" in reply.json["error"]
+
+
+class _Scripted:
+    """Stands in for Claude: gives back each reply in turn, or raises it."""
+    def __init__(self, *replies):
+        self.replies, self.messages = list(replies), self
+
+    def create(self, **_):
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return backend._Response(json.dumps(reply), "end_turn")
+
+
+def _trace(code, printed):
+    return {"title": f"Prints {printed}", "prompt": "What does this program print?", "code": code,
+            "steps": [{"type": "input", "ask": "What is printed?", "answers": [printed]}], "solution": [printed]}
+
+
+def test_same_question_about_different_code_is_not_a_repeat():
+    client = _Scripted({"problems": [_trace("print(1)", "1"), _trace("print(2)", "2"), _trace("print(1)", "1")]})
+    kept = labs.write_problems("loops", {"name": "Loops"}, "", client, count=3)
+    assert [p["code"] for p in kept] == ["print(1)", "print(2)"]
+
+
+def test_sign_in_problem_reaches_the_student_unchanged():
+    message = "Claude isn't signed in. Open the Claude app and sign in, then try again."
+    for client in (_Scripted(RuntimeError(message)),
+                   _Scripted({"title": "Loops", "topics": [{"name": "Loops"}]}, RuntimeError(message))):
+        with pytest.raises(RuntimeError) as caught:
+            labs.build_lab("loops", client)
+        assert str(caught.value) == message
